@@ -1,0 +1,7 @@
+opencv-python>=4.8
+numpy>=1.26
+pillow>=10
+imageio-ffmpeg>=0.5
+anthropic>=1.0
+# only needed to build the synthetic test clips in bench/
+Hershey-Fonts>=2.1
