@@ -2,6 +2,10 @@
 
 **Read what someone wrote by watching the top of their pen. The page and the tip are never seen.**
 
+![The camera sees only the top of the pen. The path of the hidden tip is rebuilt and read.](docs/demo.gif)
+
+*One of the synthetic test clips. Left: what the camera sees. Right: the rebuilt path of the hidden tip, and the model's reading.*
+
 A clip went around this month: a model was shown a video of a hand writing, with the paper out of frame, and it worked out the words from the way the pen moved and the sound of the scratch. This is an open version of that trick you can run on your own clip, with one thing the viral clips leave out: a scoreboard that says how often it is actually right.
 
 ## How it works
@@ -65,9 +69,26 @@ That is the question most demos skip. `bench/` answers it with clips where the r
 
 A quarter of the clips are meaningless codes such as `qzv 713` instead of phrases. A model that knows English can guess "happy birthday" from a rough shape. It cannot guess a code. The gap between the two tells you how much of the reading is seeing and how much is guessing.
 
-A reading counts as right only if every letter and digit matches. Each rate is printed with its count and its 95% interval.
+A reading counts as right only if every letter, digit and space matches. Each rate is printed with its count and its 95% interval.
 
-Results are in [SCOREBOARD.md](SCOREBOARD.md), with every single reading listed so you can check them.
+<!-- scoreboard:start -->
+Measured 2026-12-17 · reader: a Claude model · 40 synthetic clips · pen-reader 0.1.0
+
+| | Read exactly right | Rate | 95% interval | Characters right |
+|---|---|---|---|---|
+| **ceiling** | 32 of 40 | 80% | 65% to 90% | 92% |
+| **motion+sound** | 28 of 40 | 70% | 55% to 82% | 87% |
+| **motion only** | 16 of 40 | 40% | 26% to 55% | 57% |
+| **no geometry** | 0 of 40 | 0% | 0% to 9% | 14% |
+<!-- scoreboard:end -->
+
+What the table says, in plain words:
+
+- **The geometry is the whole trick.** With it, most short phrases are read exactly. Without it, drawing only what the camera sees, none are.
+- **The sound earns its place.** Knowing when the pen is lifted nearly doubles the exact readings.
+- **Part of the reading is guessing.** Phrases are read far more often than meaningless codes, even though the pen is tracked just as well. The model is filling gaps with what it knows of English. Digits hold up better than letters.
+
+The full breakdown, and every single reading so you can check them, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ```
 python bench/run_bench.py          # 40 clips, about 160 model calls

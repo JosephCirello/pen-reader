@@ -187,7 +187,7 @@ def write_scoreboard(results: dict, args) -> None:
         "**These are synthetic clips**: a drawn pen, a simulated scratch sound, a known text. They test the",
         "tracking, the geometry and the reading. They say nothing yet about a real phone clip.",
         "",
-        "A reading counts as right only if every letter and digit matches (case and punctuation ignored).",
+        "A reading counts as right only if every letter, digit and space matches (case and punctuation ignored).",
         "",
         "## All clips",
         "",
@@ -200,13 +200,41 @@ def write_scoreboard(results: dict, args) -> None:
         for value in values:
             subset = [e for e in entries if e[key] == value]
             lines += [row(f"{value} · {c}", subset, c) for c in CONDITIONS if subset]
+    def right(e, cond):
+        return norm(e["reads"][cond]["text"]) == norm(e["text"])
+
+    def digits(text):
+        return re.sub(r"[^0-9]", "", text)
+
+    codes = [e for e in entries if e["kind"] == "code"]
+    with_sound = sum(right(e, "motion+sound") and not right(e, "motion only") for e in entries)
+    without = sum(right(e, "motion only") and not right(e, "motion+sound") for e in entries)
+    lines += [
+        "",
+        "## What the sound adds, clip by clip",
+        "",
+        f"{with_sound} clips were read right only with the sound; {without} only without it. "
+        "The same clips, the same tracking: the pen lifts are the only difference.",
+    ]
+    if codes:
+        lines += [
+            "",
+            "## Digits alone, in the code clips",
+            "",
+            "The codes are three letters and three digits. Counting only whether the three digits came out right:",
+            "",
+            "| | Digits right |",
+            "|---|---|",
+        ] + [f"| {c} | {sum(digits(e['reads'][c]['text']) == digits(e['text']) for e in codes)} of {len(codes)} |"
+             for c in CONDITIONS]
     stats = [e["stats"] for e in entries]
     agree = [s["sound_agreement"] for s in stats if s["sound_agreement"] is not None]
     lines += [
         "",
         "## The instrument itself",
         "",
-        f"- Pen-top tracking error: {np.mean([s['track_err_px'] for s in stats]):.2f} px on average.",
+        f"- Pen-top position error: {np.mean([s['track_err_px'] for s in stats]):.2f} px on average, "
+        "which includes a starting click placed up to 2 px off on purpose.",
         f"- Hidden-tip error after reconstruction: {np.mean([s['tip_err_px'] for s in stats]):.2f} px on average, "
         f"{100 * np.mean([s['tip_err_frac_of_letter'] for s in stats]):.0f}% of a letter's height.",
         f"- Sound was usable in {sum(s['sound_used'] for s in stats)} of {len(stats)} clips"
@@ -221,10 +249,21 @@ def write_scoreboard(results: dict, args) -> None:
         cells = [("**" + e["reads"][c]["text"] + "**") if norm(e["reads"][c]["text"]) == norm(e["text"])
                  else (e["reads"][c]["text"] or "(declined)") for c in CONDITIONS]
         lines.append(f"| {name} | {e['text']} | " + " | ".join(cells) + " |")
-    path = os.path.join(os.path.dirname(HERE), "SCOREBOARD.md")
+    root = os.path.dirname(HERE)
+    path = os.path.join(root, "SCOREBOARD.md")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     print(f"\nscoreboard written: {path}")
+
+    # The README shows the headline table. It is written from here so the two cannot disagree.
+    readme = os.path.join(root, "README.md")
+    start, end = "<!-- scoreboard:start -->", "<!-- scoreboard:end -->"
+    text = open(readme, encoding="utf-8").read() if os.path.exists(readme) else ""
+    if start in text and end in text:
+        block = "\n".join([start, lines[2], "", head] + [row(f"**{c}**", entries, c) for c in CONDITIONS] + [end])
+        text = text[: text.index(start)] + block + text[text.index(end) + len(end):]
+        with open(readme, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
     print("\n".join(lines[9 : 13 + len(CONDITIONS)]))
 
 
