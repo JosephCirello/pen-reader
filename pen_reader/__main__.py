@@ -30,6 +30,8 @@ def main(argv=None) -> int:
     ap.add_argument("--view", choices=("auto", "behind", "front"), default="auto",
                     help="where the camera is. auto shows the reader both ways up (default)")
     ap.add_argument("--stretch", type=float, default=1.0, help="stretch the path vertically, for low camera angles")
+    ap.add_argument("--tracker", choices=("patch", "rigid"), default="patch",
+                    help="patch follows each point alone; rigid follows the whole pen as one stick (real video)")
     ap.add_argument("--no-sound", action="store_true", help="ignore the audio; draw the path as one line")
     ap.add_argument("--no-read", action="store_true", help="stop at the picture of the path; no model call")
     ap.add_argument("--model", default=reader.DEFAULT_MODEL)
@@ -41,7 +43,7 @@ def main(argv=None) -> int:
         ap.error(f"no such file: {args.video}")
     points = args.points or track.pick_points(track.first_frame(args.video))
     result = analyse(args.video, points, ratio=args.ratio, view=args.view, stretch=args.stretch,
-                     use_sound=not args.no_sound)
+                     use_sound=not args.no_sound, tracker=args.tracker)
 
     out_dir = args.out or os.path.dirname(os.path.abspath(args.video))
     os.makedirs(out_dir, exist_ok=True)
@@ -49,6 +51,9 @@ def main(argv=None) -> int:
     cv2.imwrite(stem + "_trace.png", result["sheet"])
     print(f"points followed : {' '.join(f'{x:.0f},{y:.0f}' for x, y in points)}")
     print(f"tracking quality: {result['scores'].mean():.2f} (1.00 is perfect; below 0.5, pick clearer points)")
+    if result["real_fps"] < 0.8 * result["fps"]:
+        print(f"camera          : only {result['real_fps']:.0f} real pictures a second "
+              f"(the file says {result['fps']:.0f}). Add light; fast strokes are being missed.")
     if args.no_sound:
         print("sound           : ignored")
     elif result["pen_down"] is None:
