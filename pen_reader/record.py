@@ -33,6 +33,34 @@ def _beep(freq: int, ms: int) -> None:
         time.sleep(ms / 1000)
 
 
+def fast_mode(camera: str, on: bool, exposure: int = -5, gain: int = 100, gamma: int = 200) -> None:
+    """Trade a pretty picture for a fast one, or put the camera back on automatic.
+
+    Many webcams hold each picture open for a tenth of a second in room light, so they
+    deliver 10 smeared pictures a second whatever the file says. A short fixed exposure
+    brings back a true 30; gain and gamma lift the dark picture enough to follow the pen.
+    The settings stay in the camera after this call, which is why there is an `on=False`.
+    """
+    import cv2
+
+    cams, _ = devices()
+    cap = cv2.VideoCapture(cams.index(camera), cv2.CAP_DSHOW)
+    try:
+        if on:
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+            cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            cap.set(cv2.CAP_PROP_GAIN, gain)
+            cap.set(cv2.CAP_PROP_GAMMA, gamma)
+        else:
+            cap.set(cv2.CAP_PROP_GAIN, 0)
+            cap.set(cv2.CAP_PROP_GAMMA, 100)
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+        for _ in range(6):
+            cap.read()
+    finally:
+        cap.release()
+
+
 def still(camera: str, out_path: str, size: str = "1280x720") -> None:
     """One picture, to check where the camera is pointing."""
     subprocess.run(
@@ -107,6 +135,8 @@ def main(argv=None) -> int:
     ap.add_argument("--still", action="store_true", help="save one picture instead of a clip, to check the framing")
     ap.add_argument("--check", action="store_true",
                     help="measure how many real pictures a second the camera gives in this light, then stop")
+    ap.add_argument("--fast", action="store_true",
+                    help="short exposure for a true 30 pictures a second: darker and grainier, but not smeared")
     args = ap.parse_args(argv)
 
     cams, mics = devices()
@@ -136,16 +166,22 @@ def main(argv=None) -> int:
         key = camera.lower().split()[0]
         mic = next((m for m in mics if key in m.lower()), mics[0] if mics else None)
 
-    if args.still:
-        still(camera, args.out, args.size)
-        print(f"picture saved : {args.out}")
+    if args.fast:
+        fast_mode(camera, True)
+    try:
+        if args.still:
+            still(camera, args.out, args.size)
+            print(f"picture saved : {args.out}")
+            return 0
+        print(f"camera : {camera}" + ("  (fast mode)" if args.fast else ""))
+        print(f"sound  : {mic or '(none)'}")
+        print(f"three beeps, then {args.seconds:.0f} seconds of recording, then one long beep")
+        record(args.out, args.seconds, camera, mic, args.size)
+        print(f"clip saved : {args.out}")
         return 0
-    print(f"camera : {camera}")
-    print(f"sound  : {mic or '(none)'}")
-    print(f"three beeps, then {args.seconds:.0f} seconds of recording, then one long beep")
-    record(args.out, args.seconds, camera, mic, args.size)
-    print(f"clip saved : {args.out}")
-    return 0
+    finally:
+        if args.fast:
+            fast_mode(camera, False)
 
 
 if __name__ == "__main__":
