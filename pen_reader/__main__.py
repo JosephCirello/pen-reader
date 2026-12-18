@@ -69,7 +69,8 @@ def main(argv=None) -> int:
         if panel == "B":
             path = -path  # the reader found the writing in the upside-down panel
     if args.demo:
-        render.demo_video(args.video, stem + "_demo.mp4", result["tracks"], path, result["pen_down"], text)
+        label = "Camera: only the two marked spots are used" if args.tracker == "rigid" else "Camera: pen top only"
+        render.demo_video(args.video, stem + "_demo.mp4", result["tracks"], path, result["pen_down"], text, label)
         print(f"demo video      : {stem}_demo.mp4")
     return 0
 

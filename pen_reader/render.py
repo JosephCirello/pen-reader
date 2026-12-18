@@ -67,7 +67,8 @@ def reader_sheet(stroke_list, both_ways: bool) -> np.ndarray:
     return np.vstack(panels)
 
 
-def demo_video(video_path: str, out_path: str, tracks: np.ndarray, tip: np.ndarray, pen_down, text: str | None) -> None:
+def demo_video(video_path: str, out_path: str, tracks: np.ndarray, tip: np.ndarray, pen_down, text: str | None,
+               camera_label: str = "Camera: pen top only") -> None:
     """Source video with the tracked points, the path as it is drawn, then the reading."""
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -104,7 +105,7 @@ def demo_video(video_path: str, out_path: str, tracks: np.ndarray, tip: np.ndarr
         mask = trace_layer.any(axis=2)
         frame_out[mask] = trace_layer[mask]
         cv2.circle(frame_out, tuple(int(v) for v in canvas_pts[i]), 5, orange, -1, cv2.LINE_AA)
-        _text(frame_out, "Camera: pen top only", (20, 14), 22, grey)
+        _text(frame_out, camera_label, (20, 14), 22, grey)
         _text(frame_out, "Reconstructed pen tip path", (half + 20, 34), 22, grey)
         _text(frame_out, "Reading", (half + 20, 434), 22, grey)
         _text(frame_out, "analysing...", (text_box[0] + 20, text_box[1] + 22), 26, (110, 104, 98))
