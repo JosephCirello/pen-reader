@@ -34,6 +34,8 @@ def analyse(video_path: str, points, ratio: float = 0.35, view: str = "auto", st
 
     both_ways = view == "auto"
     path = reconstruct.orient(tip, "behind" if both_ways else view, stretch)
+    if tracker == "rigid":
+        path = reconstruct.level(path)
     stroke_list = reconstruct.strokes(path, pen_down)
     return {
         "fps": fps,

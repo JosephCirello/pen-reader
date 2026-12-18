@@ -121,6 +121,129 @@ def _pen_features(gray: np.ndarray, top, low, count: int = 120) -> np.ndarray:
     return np.empty((0, 1, 2), np.float32) if found is None else found.astype(np.float32)
 
 
+class PenLook:
+    """What the pen's colours look like, against what is right beside it.
+
+    Learned from the first picture along the line between the two chosen points, and used
+    in every later picture to put the estimate back on the pen itself. Following corners
+    alone slides off onto the fingers when the pen turns in the hand; this cannot.
+    """
+
+    def __init__(self, frame: np.ndarray, top, low):
+        self.length = float(np.linalg.norm(np.asarray(low, np.float64) - np.asarray(top, np.float64)))
+        self.half_width = max(4.0, 0.06 * self.length)
+        self.pen = np.ones(4096, np.float64)
+        self.other = np.ones(4096, np.float64)
+        self._learn(frame, top, low, rate=1.0)
+        self.end_offset, _ = self._free_end(frame, top, low)
+
+    @staticmethod
+    def _bins(patch: np.ndarray) -> np.ndarray:
+        q = (patch >> 4).astype(np.int32)
+        return (q[..., 0] << 8) | (q[..., 1] << 4) | q[..., 2]
+
+    def _frame_of(self, frame, top, low, pad):
+        """The patch of picture around the pen, with each pixel's place along and across it."""
+        top, low = np.asarray(top, np.float64), np.asarray(low, np.float64)
+        h, w = frame.shape[:2]
+        x0 = int(max(0, min(top[0], low[0]) - pad)); x1 = int(min(w, max(top[0], low[0]) + pad + 1))
+        y0 = int(max(0, min(top[1], low[1]) - pad)); y1 = int(min(h, max(top[1], low[1]) + pad + 1))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return None
+        u = (low - top) / max(1e-9, np.linalg.norm(low - top))
+        ys, xs = np.mgrid[y0:y1, x0:x1]
+        dx, dy = xs - top[0], ys - top[1]
+        along = dx * u[0] + dy * u[1]
+        across = -dx * u[1] + dy * u[0]
+        return frame[y0:y1, x0:x1], xs, ys, along, across, u
+
+    def _learn(self, frame, top, low, rate: float) -> None:
+        got = self._frame_of(frame, top, low, pad=5 * self.half_width)
+        if got is None:
+            return
+        patch, _, _, along, across, _ = got
+        bins = self._bins(patch)
+        on_length = (along > 0) & (along < self.length)
+        inside = on_length & (np.abs(across) < 0.6 * self.half_width)
+        beside = on_length & (np.abs(across) > 2.0 * self.half_width) & (np.abs(across) < 4.5 * self.half_width)
+        for hist, where in ((self.pen, inside), (self.other, beside)):
+            if where.sum() < 20:
+                continue
+            fresh = np.bincount(bins[where], minlength=4096).astype(np.float64)
+            fresh = fresh / fresh.sum() * 4096 + 1.0
+            hist *= (1 - rate)
+            hist += rate * fresh
+        self.score = np.clip(np.log(self.pen / self.other), 0.0, 3.0)
+
+    def refine(self, frame: np.ndarray, top, low):
+        """Move a rough (top, low) onto the pen. Returns (top, low, confidence 0..1)."""
+        top, low = np.asarray(top, np.float64), np.asarray(low, np.float64)
+        length, hw = self.length, self.half_width
+        for gate in (3.0, 2.0):
+            got = self._frame_of(frame, top, low, pad=0.3 * length + 4 * hw)
+            if got is None:
+                return top, low, 0.0
+            patch, xs, ys, along, across, u = got
+            weight = self.score[self._bins(patch)]
+            use = (weight > 0) & (along > -0.2 * length) & (along < 1.05 * length) & (np.abs(across) < gate * hw)
+            total = float(weight[use].sum())
+            if total < 0.15 * length * hw:
+                return top, low, 0.0
+            wts = weight[use]
+            px, py = xs[use].astype(np.float64), ys[use].astype(np.float64)
+            cx, cy = (px * wts).sum() / total, (py * wts).sum() / total
+            sxx = ((px - cx) ** 2 * wts).sum(); syy = ((py - cy) ** 2 * wts).sum()
+            sxy = ((px - cx) * (py - cy) * wts).sum()
+            angle = 0.5 * np.arctan2(2 * sxy, sxx - syy)
+            axis = np.array([np.cos(angle), np.sin(angle)])
+            if axis @ u < 0:
+                axis = -axis
+            if axis @ u < np.cos(np.radians(25)):
+                return top, low, 0.0
+            centre = np.array([cx, cy])
+            top = centre + axis * ((top - centre) @ axis)   # slide the old top onto the new line
+            low = top + axis * length
+        shift, confidence = self._free_end(frame, top, low)
+        if shift is not None and self.end_offset is not None:
+            u = (low - top) / length
+            top = top + u * (shift - self.end_offset)
+            low = top + u * length
+        return top, low, confidence
+
+    def adapt(self, frame, top, low, rate: float = 0.03) -> None:
+        """Keep up with slow changes in light or exposure."""
+        self._learn(frame, top, low, rate)
+
+    end_offset = None  # where the pen's free end sat, along the pen, relative to the chosen top point
+
+    def _free_end(self, frame, top, low):
+        """Walk up the pen until its colours stop. Returns (pixels from `top`, confidence)."""
+        length, hw = self.length, self.half_width
+        got = self._frame_of(frame, top, low, pad=0.3 * length + 4 * hw)
+        if got is None:
+            return None, 0.0
+        patch, xs, ys, along, across, u = got
+        weight = self.score[self._bins(patch)]
+        near = np.abs(across) < hw
+        reach = int(0.2 * length)
+        size = reach + int(0.6 * length)
+        slots = np.round(along[near]).astype(np.int64) + reach
+        ok = (slots >= 0) & (slots < size)
+        profile = np.bincount(slots[ok], weights=weight[near][ok], minlength=size)
+        profile = np.convolve(profile, np.ones(5) / 5, mode="same")
+        body = float(np.median(profile[reach + int(0.1 * length): reach + int(0.5 * length)]))
+        confidence = float(np.clip(body / (1.2 * hw), 0.0, 1.0))
+        if body <= 0:
+            return None, confidence
+        k = reach + int(0.1 * length)
+        while k > 0 and profile[k] >= 0.35 * body:
+            k -= 1
+        shift = k - reach
+        if k <= 1:                                   # ran to the edge of the search: no clear end
+            return None, confidence
+        return float(shift), confidence
+
+
 def _match(gray: np.ndarray, template: np.ndarray, centre, radius: int):
     """Best place for `template` within `radius` of `centre`: (xy, score)."""
     half = template.shape[0] // 2
@@ -132,6 +255,42 @@ def _match(gray: np.ndarray, template: np.ndarray, centre, radius: int):
     result = cv2.matchTemplate(gray[y0:y1, x0:x1].astype(np.float32), template, cv2.TM_CCOEFF_NORMED)
     _, score, _, (px, py) = cv2.minMaxLoc(result)
     return np.array([x0 + px + half, y0 + py + half], np.float64), float(score)
+
+
+class AlongPen:
+    """Hold one landmark's place ALONG the pen (its end, a band, the grip edge).
+
+    PenLook puts the estimate on the pen's line; this stops it sliding up and down that
+    line. The landmark is searched for only on the line, a short way either side.
+    """
+
+    def __init__(self, gray: np.ndarray, point, half: int):
+        self.half = half
+        self.template = self._cut(gray, point)
+
+    def _cut(self, gray, point):
+        side = 2 * self.half + 1
+        return cv2.getRectSubPix(gray, (side, side), (float(point[0]), float(point[1]))).astype(np.float32)
+
+    def find(self, gray: np.ndarray, point, axis, reach: int):
+        """Best place for the landmark within `reach` of `point`, staying on the line."""
+        point = np.asarray(point, np.float64)
+        side = 2 * (self.half + reach) + 1
+        cx, cy = int(round(point[0])), int(round(point[1]))
+        window = cv2.getRectSubPix(gray, (side, side), (float(cx), float(cy))).astype(np.float32)
+        result = cv2.matchTemplate(window, self.template, cv2.TM_CCOEFF_NORMED)
+        ys, xs = np.mgrid[0:result.shape[0], 0:result.shape[1]]
+        dx, dy = xs - reach + cx - point[0], ys - reach + cy - point[1]
+        off_line = np.abs(-dx * axis[1] + dy * axis[0])
+        result = np.where(off_line <= 2.5, result, -1.0)
+        _, score, _, (px, py) = cv2.minMaxLoc(result)
+        if score < 0.45:
+            return point, float(score)
+        found = np.array([cx + px - reach, cy + py - reach], np.float64)
+        found = point + axis * ((found - point) @ axis)      # keep it exactly on the line
+        if score > 0.7:
+            self.template = 0.95 * self.template + 0.05 * self._cut(gray, found)
+        return found, float(score)
 
 
 def _find_again(gray: np.ndarray, good_gray: np.ndarray, top, low, scale: float):
@@ -170,6 +329,11 @@ def track_pen_rigid(video_path: str, points) -> dict:
     gray = _prepare(frame)
     top, low = np.array(points[0], np.float64), np.array(points[1], np.float64)
     feats = _pen_features(gray, top, low)
+    look = PenLook(frame, top, low)
+    # small landmarks, barely wider than the pen, so what is behind the pen matters little
+    mark_half = int(round(look.half_width)) + 2
+    top_mark, low_mark = AlongPen(gray, top, mark_half), AlongPen(gray, low, mark_half)
+    span, reach = look.length, int(round(0.3 * look.length))
     tops, lows, scores, real = [top.copy()], [low.copy()], [1.0], [True]
     prev = good_gray = gray
     small_prev = cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -205,14 +369,28 @@ def track_pen_rigid(video_path: str, points) -> dict:
                 found = _find_again(gray, good_gray, top, low, scale)
                 if found is not None:
                     top, low = found
-                    feats = _pen_features(gray, top, low)
                     score, moved = 0.5, True
+            # put the estimate back on the pen itself, so it cannot slide onto the fingers
+            new_top, new_low, sure = look.refine(frame, top, low)
+            if sure > 0.3:
+                top, low, moved = new_top, new_low, True
+                score = max(score, sure)
+                # now along the line: lock the top end, then the lower landmark
+                axis = (low - top) / max(1e-9, np.linalg.norm(low - top))
+                top_found, s_top = top_mark.find(gray, top, axis, reach)
+                low = low + (top_found - top)
+                top = top_found
+                low_found, s_low = low_mark.find(gray, low, axis, reach // 2)
+                if s_low >= 0.45 and 0.6 * look.length < (low_found - top) @ axis < 1.6 * look.length:
+                    low = low_found
+                    span = float((low - top) @ axis)
+                else:
+                    low = top + axis * span          # hidden by a finger: keep the last known spacing
+                if sure > 0.6 and s_top > 0.6:
+                    look.adapt(frame, top, top + axis * look.length)
             if moved:
                 prev = good_gray = gray
-                if len(feats) < 40:  # top up with fresh corners on the pen where it is now
-                    fresh = _pen_features(gray, top, low)
-                    if len(fresh):
-                        feats = np.concatenate([feats, fresh])[:160]
+                feats = _pen_features(gray, top, low)  # fresh corners on the pen where it is now
         tops.append(top.copy())
         lows.append(low.copy())
         scores.append(score if not repeated else scores[-1])

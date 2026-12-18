@@ -44,6 +44,20 @@ def orient(path: np.ndarray, view: str = "behind", stretch: float = 1.0) -> np.n
     return out
 
 
+def level(path: np.ndarray) -> np.ndarray:
+    """Turn the path so the line of writing runs flat.
+
+    A camera is rarely square to the page. Writing travels much further along its line
+    than up and down, so the direction of greatest spread is taken as the line. Which way
+    is up is still unknown; the reader is shown both.
+    """
+    centred = path - path.mean(axis=0)
+    _, _, vt = np.linalg.svd(centred, full_matrices=False)
+    along = vt[0] if vt[0][0] >= 0 else -vt[0]
+    across = np.array([-along[1], along[0]])
+    return np.stack([centred @ along, centred @ across], axis=1)
+
+
 def strokes(path: np.ndarray, pen_down: np.ndarray | None) -> list[np.ndarray]:
     """Split the path into pen-down strokes. With no pen-down signal it is one stroke."""
     if pen_down is None:
